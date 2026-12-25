@@ -38,39 +38,67 @@ bool ksu_qi_active(void)
 
 static int qi_resolve_symbols(void)
 {
+    static const char *const sym_names[] = {
+        "security_compute_av",
+        "security_compute_av_user",
+        "security_compute_xperms_decision",
+        "context_struct_compute_av",
+        "sidtab_search_entry_force",
+        "security_context_to_sid_force",
+        "cond_compute_xperms",
+        "services_compute_xperms_decision",
+        "ebitmap_destroy",
+        "avc_has_perm",
+        "sel_load_ops",
+        "sel_policy_ops",
+#ifdef CONFIG_KSU_SE_QI_INLINE
+        "aarch64_insn_patch_text",
+#endif
+    };
+    unsigned long addrs[ARRAY_SIZE(sym_names)] = { 0 };
+    int rc;
+
     if (g_qi_syms.resolved)
         return 0;
 
-    g_qi_syms.security_compute_av = (unsigned long)find_kernel_symbol_exact("security_compute_av");
-    g_qi_syms.security_compute_av_user = (unsigned long)find_kernel_symbol_exact("security_compute_av_user");
-    g_qi_syms.security_compute_xperms_decision =
-        (unsigned long)find_kernel_symbol_exact("security_compute_xperms_decision");
-    g_qi_syms.context_struct_compute_av = find_kernel_symbol_exact("context_struct_compute_av");
-    g_qi_syms.sidtab_search_entry_force = find_kernel_symbol_exact("sidtab_search_entry_force");
-    g_qi_syms.security_context_to_sid_force = find_kernel_symbol_exact("security_context_to_sid_force");
-    g_qi_syms.cond_compute_xperms = find_kernel_symbol_exact("cond_compute_xperms");
-    g_qi_syms.services_compute_xperms_decision = find_kernel_symbol_exact("services_compute_xperms_decision");
-    g_qi_syms.ebitmap_destroy = find_kernel_symbol_exact("ebitmap_destroy");
-    g_qi_syms.aarch64_insn_patch_text = find_kernel_symbol_exact("aarch64_insn_patch_text");
-    g_qi_syms.avc_has_perm = find_kernel_symbol_exact("avc_has_perm");
+    rc = ksu_lookup_kernel_symbols(sym_names, addrs, ARRAY_SIZE(sym_names));
+    if (rc < 0)
+        return rc;
 
-    g_qi_syms.sel_load_ops = find_kernel_symbol_exact("sel_load_ops");
-    g_qi_syms.sel_policy_ops = find_kernel_symbol_exact("sel_policy_ops");
-    g_qi_syms.sel_write_load = (unsigned long)find_kernel_symbol_exact("sel_write_load");
-    g_qi_syms.sel_open_policy = (unsigned long)find_kernel_symbol_exact("sel_open_policy");
-    g_qi_syms.sel_release_policy = (unsigned long)find_kernel_symbol_exact("sel_release_policy");
+    g_qi_syms.security_compute_av = addrs[0];
+    g_qi_syms.security_compute_av_user = addrs[1];
+    g_qi_syms.security_compute_xperms_decision = addrs[2];
+    g_qi_syms.context_struct_compute_av = (void *)addrs[3];
+    g_qi_syms.sidtab_search_entry_force = (void *)addrs[4];
+    g_qi_syms.security_context_to_sid_force = (void *)addrs[5];
+    g_qi_syms.cond_compute_xperms = (void *)addrs[6];
+    g_qi_syms.services_compute_xperms_decision = (void *)addrs[7];
+    g_qi_syms.ebitmap_destroy = (void *)addrs[8];
+    g_qi_syms.avc_has_perm = (void *)addrs[9];
+    g_qi_syms.sel_load_ops = (const struct file_operations *)addrs[10];
+    g_qi_syms.sel_policy_ops = (const struct file_operations *)addrs[11];
+#ifdef CONFIG_KSU_SE_QI_INLINE
+    g_qi_syms.aarch64_insn_patch_text = (void *)addrs[12];
+#endif
+
+    g_qi_syms.sel_write_load = (unsigned long)ksu_resolve_symbol_for_functable_hook("sel_write_load");
+    g_qi_syms.sel_open_policy = (unsigned long)ksu_resolve_symbol_for_functable_hook("sel_open_policy");
+    g_qi_syms.sel_release_policy = (unsigned long)ksu_resolve_symbol_for_functable_hook("sel_release_policy");
 
     if (!g_qi_syms.security_compute_av || !g_qi_syms.security_compute_av_user ||
         !g_qi_syms.security_compute_xperms_decision || !g_qi_syms.context_struct_compute_av ||
         !g_qi_syms.sidtab_search_entry_force || !g_qi_syms.security_context_to_sid_force ||
-        !g_qi_syms.cond_compute_xperms || !g_qi_syms.services_compute_xperms_decision || !g_qi_syms.ebitmap_destroy ||
-        !g_qi_syms.aarch64_insn_patch_text) {
+        !g_qi_syms.cond_compute_xperms || !g_qi_syms.services_compute_xperms_decision || !g_qi_syms.ebitmap_destroy
+#ifdef CONFIG_KSU_SE_QI_INLINE
+        || !g_qi_syms.aarch64_insn_patch_text
+#endif
+    ) {
         pr_err(
-            "se_qi: required symbol missing (av=%lx avu=%lx xp=%lx ccav=%px stf=%px ctsf=%px cxp=%px sxp=%px ebd=%px pt=%px)\n",
+            "se_qi: required symbol missing (av=%lx avu=%lx xp=%lx ccav=%px stf=%px ctsf=%px cxp=%px sxp=%px ebd=%px)\n",
             g_qi_syms.security_compute_av, g_qi_syms.security_compute_av_user,
             g_qi_syms.security_compute_xperms_decision, g_qi_syms.context_struct_compute_av,
             g_qi_syms.sidtab_search_entry_force, g_qi_syms.security_context_to_sid_force, g_qi_syms.cond_compute_xperms,
-            g_qi_syms.services_compute_xperms_decision, g_qi_syms.ebitmap_destroy, g_qi_syms.aarch64_insn_patch_text);
+            g_qi_syms.services_compute_xperms_decision, g_qi_syms.ebitmap_destroy);
         return -ENOENT;
     }
 
@@ -238,7 +266,7 @@ int ksu_qi_apply_kernelsu_rules(void)
         WRITE_ONCE(g_qi_armed, true);
     }
 
-    avc_ss_reset(live_seqno);
+    qi_avc_ss_reset(live_seqno);
 
     pr_debug("se_qi: armed (live untouched, latest_granting=%u, su_type=%u, su_sid=%u, base_types=%u)\n", live_seqno,
              g_qi_su_type, g_qi_su_sid, g_qi_base_types_nprim);
@@ -282,7 +310,7 @@ void ksu_qi_handle_sepolicy_commit(struct selinux_policy *new_pol, struct selinu
     synchronize_rcu();
     ksu_destroy_sepolicy(old_pol);
 
-    avc_ss_reset(live_seqno);
+    qi_avc_ss_reset(live_seqno);
     mutex_unlock(&selinux_state.policy_mutex);
 }
 
@@ -392,7 +420,7 @@ int qi_absorb_load_blob(const void *data, size_t len)
     synchronize_rcu();
     ksu_destroy_sepolicy(old_shadow);
 
-    avc_ss_reset(live_seqno);
+    qi_avc_ss_reset(live_seqno);
     mutex_unlock(&selinux_state.policy_mutex);
     pr_debug("se_qi: absorbed /load (%zu bytes) into shadow, live untouched\n", len);
     return 0;
@@ -415,7 +443,11 @@ int __nocfi ksu_qi_ctx_to_sid_force(const char *ctx, u32 len, u32 *sid)
         return -EINVAL;
     if (!g_qi_syms.security_context_to_sid_force)
         return -ENOSYS;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
     return g_qi_syms.security_context_to_sid_force(ctx, len, sid);
+#else
+    return g_qi_syms.security_context_to_sid_force(&selinux_state, ctx, len, sid);
+#endif
 }
 
 /* ---------- KSU_FEATURE_SELINUX_HIDE (ID 4) & selinux_hide.h hooks ---------- */

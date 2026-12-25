@@ -22,7 +22,31 @@
 
 #include "feature/se_qi.h"
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
 extern int avc_ss_reset(u32 seqno);
+
+static inline int qi_avc_ss_reset(u32 seqno)
+{
+    return avc_ss_reset(seqno);
+}
+
+static inline bool qi_selinux_initialized(void)
+{
+    return selinux_initialized();
+}
+#else
+extern int avc_ss_reset(struct selinux_avc *avc, u32 seqno);
+
+static inline int qi_avc_ss_reset(u32 seqno)
+{
+    return avc_ss_reset(selinux_state.avc, seqno);
+}
+
+static inline bool qi_selinux_initialized(void)
+{
+    return selinux_initialized(&selinux_state);
+}
+#endif
 
 static inline u32 qi_current_sid(void)
 {
@@ -34,6 +58,7 @@ static inline u32 qi_current_sid(void)
     return tsec ? tsec->sid : 0;
 }
 
+#ifdef CONFIG_KSU_SE_QI_INLINE
 #define QI_PATCH_MAX_INSNS 5u
 #define QI_TRAMP_WORDS 10u /* BTI JC + up to 5 saved + LDR X17 + RET X17 + u64 */
 
@@ -43,6 +68,7 @@ struct qi_inline_hook {
     u32 n_insns;
     bool active;
 };
+#endif
 
 struct qi_syms {
     unsigned long security_compute_av;
@@ -51,12 +77,21 @@ struct qi_syms {
     void (*context_struct_compute_av)(struct policydb *policydb, struct context *scontext, struct context *tcontext,
                                       u16 tclass, struct av_decision *avd, struct extended_perms *xperms);
     struct sidtab_entry *(*sidtab_search_entry_force)(struct sidtab *s, u32 sid);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
     int (*security_context_to_sid_force)(const char *scontext, u32 scontext_len, u32 *out_sid);
+    int (*avc_has_perm)(u32 ssid, u32 tsid, u16 tclass, u32 requested, struct common_audit_data *auditdata);
+#else
+    int (*security_context_to_sid_force)(struct selinux_state *state, const char *scontext, u32 scontext_len,
+                                         u32 *out_sid);
+    int (*avc_has_perm)(struct selinux_state *state, u32 ssid, u32 tsid, u16 tclass, u32 requested,
+                        struct common_audit_data *auditdata);
+#endif
     void (*cond_compute_xperms)(struct avtab *ctab, struct avtab_key *key, struct extended_perms_decision *xpermd);
     void (*services_compute_xperms_decision)(struct extended_perms_decision *xpermd, struct avtab_node *node);
     void (*ebitmap_destroy)(struct ebitmap *e);
+#ifdef CONFIG_KSU_SE_QI_INLINE
     int (*aarch64_insn_patch_text)(void *addrs[], u32 insns[], int cnt);
-    int (*avc_has_perm)(u32 ssid, u32 tsid, u16 tclass, u32 requested, struct common_audit_data *auditdata);
+#endif
     const struct file_operations *sel_load_ops;
     const struct file_operations *sel_policy_ops;
     unsigned long sel_write_load;
@@ -74,9 +109,11 @@ extern u32 g_qi_base_types_nprim;
 extern bool g_qi_armed;
 
 /* qi_patch.c */
+#ifdef CONFIG_KSU_SE_QI_INLINE
 int qi_inline_hook_install(struct qi_inline_hook *h, unsigned long target, void *replace, const u32 *tramp_slot,
                            const char *tag);
 void qi_inline_hook_remove(struct qi_inline_hook *h, const char *tag);
+#endif
 int qi_patch_ptr_slot(void *slot, void *expected, void *replacement, const char *tag);
 
 /* qi_decision.c */

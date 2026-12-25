@@ -6,22 +6,24 @@
 
 ## 内核支持矩阵（哪些内核支持 Live 原生透传）
 
-编译期激活规则（见 `kernel/Kbuild`）：仅在 **`CONFIG_ARM64=y` 且 Linux 内核版本 `>= 6.6`** 时启用 `se_qi` 零改 Live 原生透传；其余旧内核（`5.10–6.1`）与非 ARM64 架构自动保留官方原版 `feature/selinux_hide.c` 实现，确保全矩阵正常编译与运行。
+编译期激活规则（见 `kernel/Kbuild`）：**全部 ARM64 GKI 内核（`5.10–6.18`）均已支持 `se_qi` 零改 Live 原生透传**，按内核版本自动选择最优裁决钩子后端；非 ARM64（如 `x86_64`）或未启用 `CONFIG_KPROBES` 的非 GKI 旧内核自动回退官方原版 `feature/selinux_hide.c`。
 
-| KMI / 平台 | 内核版本 | 架构 | 是否支持 Live 原生透传（`se_qi`） | 实际启用的 SELinux 隐藏实现 |
+| KMI / 平台 | 内核版本 | 架构 | 是否支持 Live 原生透传（`se_qi`） | 实际启用的 SELinux 隐藏与钩子后端 |
 | --- | --- | --- | --- | --- |
-| `android17-6.18-kg6` | 6.18 | ARM64 | **支持** | `se_qi` 零改 Live 影子引擎 |
-| `android17-6.18-kg5` | 6.18 | ARM64 | **支持** | `se_qi` 零改 Live 影子引擎 |
-| `android16-6.12` | 6.12 | ARM64 | **支持** | `se_qi` 零改 Live 影子引擎 |
-| `android15-6.6` | 6.6 | ARM64 | **支持** | `se_qi` 零改 Live 影子引擎 |
-| `android14-6.1` | 6.1 | ARM64 | 不支持 | 官方原版 `feature/selinux_hide.c` |
-| `android14-5.15` | 5.15 | ARM64 | 不支持 | 官方原版 `feature/selinux_hide.c` |
-| `android13-5.15` | 5.15 | ARM64 | 不支持 | 官方原版 `feature/selinux_hide.c` |
-| `android13-5.10` | 5.10 | ARM64 | 不支持 | 官方原版 `feature/selinux_hide.c` |
-| `android12-5.10` | 5.10 | ARM64 | 不支持 | 官方原版 `feature/selinux_hide.c` |
-| `android16-6.12` / `android17-6.18` | 6.12 / 6.18 | x86_64 | 不支持 | 官方原版 `feature/selinux_hide.c` |
+| `android17-6.18-kg6` | 6.18 | ARM64 | **支持** | `se_qi`（`inline`：BTI/PAC 安全 `.text` 内联跳板） |
+| `android17-6.18-kg5` | 6.18 | ARM64 | **支持** | `se_qi`（`inline`：BTI/PAC 安全 `.text` 内联跳板） |
+| `android16-6.12` | 6.12 | ARM64 | **支持** | `se_qi`（`inline`：BTI/PAC 安全 `.text` 内联跳板） |
+| `android15-6.6` | 6.6 | ARM64 | **支持** | `se_qi`（`inline`：BTI/PAC 安全 `.text` 内联跳板） |
+| `android14-6.1` | 6.1 | ARM64 | **支持** | `se_qi`（`kprobe`：标准 `register_kprobe`，零 `.text` 代码段修改） |
+| `android14-5.15` | 5.15 | ARM64 | **支持** | `se_qi`（`kprobe`：标准 `register_kprobe`，零 `.text` 代码段修改） |
+| `android13-5.15` | 5.15 | ARM64 | **支持** | `se_qi`（`kprobe`：标准 `register_kprobe`，零 `.text` 代码段修改） |
+| `android13-5.10` | 5.10 | ARM64 | **支持** | `se_qi`（`kprobe`：标准 `register_kprobe`，零 `.text` 代码段修改） |
+| `android12-5.10` | 5.10 | ARM64 | **支持** | `se_qi`（`kprobe`：标准 `register_kprobe`，零 `.text` 代码段修改） |
+| `android12-5.10` – `android17-6.18` | 5.10 – 6.18 | x86_64 | 不支持 | 官方原版 `feature/selinux_hide.c` |
 
-> 说明：`se_qi` 依赖 ARM64 BTI/PAC 安全 `.text` 内联跳板以及 Linux 6.6+ 稳定的 `policydb` / `selinux_state` / `avc` 内部结构布局，因此仅在 ARM64 `6.6+`（含 `6.6`、`6.12`、`6.18`）启用，旧内核与 x86_64 保持官方兼容路径。
+> 说明：
+> - ARM64 `6.6 / 6.12 / 6.18` 使用已实机验证的 `inline` 模式（ARM64 BTI/PAC 安全 `.text` 跳板 + `RET X17`）。
+> - ARM64 `5.10 / 5.15 / 6.1`（开启 `CONFIG_KPROBES`，GKI 默认开启）使用 `kprobe` 常规钩子模式，不写入任何自定义 `.text` 跳板代码段，在 `pre_handler` 中完成影子裁决并直接返回调用点（普通 App `/access` 返回 `0` 原样透传原生 `live`），同时自动兼容 `< 6.4` 的 `struct selinux_state *` 参数签名及 `< 6.1` Clang CFI `.cfi_jt` / ThinLTO `.llvm.*` 符号变体。
 
 ---
 
@@ -39,8 +41,8 @@
    - Root 进程及 `init.rc` 阶段脚本（`post-fs-data`、`services`、`boot-completed`）直接复用出厂既有域 `u:r:su:s0`（同步适配 `ksud` 的 `unload.rs` 同时识别 `u:r:ksu:s0` 与 `u:r:su:s0`），不向 `live` 策略注入 `ksu` 新类型。
    - 所有 Root 权限规则仅写入独立的无锁 RCU 影子策略；模块通过 `handle_sepolicy` 下发的 `ksu` 策略规则会自动镜像到影子策略的 `su` 域，确保现有第三方模块的 `sepolicy.rule` 直接可用。
    - 文件侧经 LSM Hook `selinux_inode_setsecurity` 配合 `security_context_to_sid_force` 承载 `u:object_r:ksu_file:s0` 等虚拟文件类型（`vtype`），避免污染真实 `live` 类型表。
-3. **全路径裁决与安全硬化**
-   - 采用 ARM64 BTI/PAC 安全 `.text` 内联跳板（`RET X17` + `cpus_read_lock()` 安全热补丁）统一接管：
+3. **全路径裁决与安全硬化（双后端自适应）**
+   - ARM64 `6.6+` 采用 BTI/PAC 安全 `.text` 内联跳板（`RET X17` + `cpus_read_lock()`），ARM64 `5.10–6.1` 采用标准 `register_kprobe()` 常规钩子（零 `.text` 代码段修改，自动适配 `< 6.4` 的 `selinux_state` 签名与 `.cfi_jt`/`.llvm.*` 符号），统一接管：
      - `security_compute_av`
      - `security_compute_av_user`（仅对 `uid < 10000` 系统侧鉴权生效，普通 App 透传原生）
      - `security_compute_xperms_decision`（同时兼容 6.12 五参 与 6.18 六参 `base_perm` 签名）

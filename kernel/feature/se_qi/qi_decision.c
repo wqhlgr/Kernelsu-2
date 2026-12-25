@@ -17,7 +17,12 @@
 #include "hook/lsm_hook.h"
 #include "selinux/selinux.h"
 #include "qi_internal.h"
+#ifdef CONFIG_KSU_SE_QI_KPROBE
+#include <linux/kprobes.h>
+#include <asm/ptrace.h>
+#endif
 
+#ifdef CONFIG_KSU_SE_QI_INLINE
 /* ---------- Executable backup trampolines in module .text ---------- */
 
 static const u32 qi_compute_av_tramp[QI_TRAMP_WORDS] __attribute__((section(".text"), aligned(64), used)) = { 0 };
@@ -59,6 +64,8 @@ static inline void __nocfi qi_call_orig_xperms(u32 ssid, u32 tsid, u16 orig_tcla
 }
 #endif
 
+#endif /* CONFIG_KSU_SE_QI_INLINE */
+
 static inline struct sidtab_entry *__nocfi qi_call_sidtab_force(struct sidtab *s, u32 sid)
 {
     return g_qi_syms.sidtab_search_entry_force(s, sid);
@@ -92,7 +99,11 @@ static inline int __nocfi qi_call_avc_has_perm(u32 ssid, u32 tsid, u16 tclass, u
 {
     if (!g_qi_syms.avc_has_perm)
         return -ENOSYS;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
     return g_qi_syms.avc_has_perm(ssid, tsid, tclass, req, NULL);
+#else
+    return g_qi_syms.avc_has_perm(&selinux_state, ssid, tsid, tclass, req, NULL);
+#endif
 }
 
 /* ---------- Atomic-safe vtype context parser ---------- */
@@ -312,10 +323,10 @@ static void qi_map_decision(const struct selinux_map *map, u16 tclass, struct av
     }
 }
 
-/* ---------- Hook 1: security_compute_av ---------- */
+/* ---------- Shared shadow decision cores (INLINE + KPROBE) ---------- */
 
-static void qi_compute_av_replace(u32 ssid, u32 tsid, u16 orig_tclass, struct av_decision *avd,
-                                  struct extended_perms *xperms)
+static bool qi_compute_av_shadow(u32 ssid, u32 tsid, u16 orig_tclass, struct av_decision *avd,
+                                 struct extended_perms *xperms)
 {
     struct selinux_policy *live_pol, *shadow_pol;
     struct policydb *spdb;
@@ -327,10 +338,9 @@ static void qi_compute_av_replace(u32 ssid, u32 tsid, u16 orig_tclass, struct av
     rcu_read_lock();
     shadow_pol = rcu_dereference(g_qi_shadow_pol);
     live_pol = rcu_dereference(selinux_state.policy);
-    if (unlikely(!shadow_pol || !live_pol || !selinux_initialized() || live_pol != READ_ONCE(g_qi_live_base))) {
+    if (unlikely(!shadow_pol || !live_pol || !qi_selinux_initialized() || live_pol != READ_ONCE(g_qi_live_base))) {
         rcu_read_unlock();
-        qi_call_orig_compute_av(ssid, tsid, orig_tclass, avd, xperms);
-        return;
+        return false;
     }
 
     avd->allowed = 0;
@@ -385,11 +395,10 @@ out:
         avd->auditallow = 0;
         avd->auditdeny = 0;
     }
+    return true;
 }
 
-/* ---------- Hook 1b: security_compute_av_user (uid<10000 enforcers only) ---------- */
-
-static void qi_compute_av_user_replace(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
+static bool qi_compute_av_user_shadow(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
 {
     struct selinux_policy *live_pol, *shadow_pol;
     struct policydb *spdb;
@@ -397,18 +406,15 @@ static void qi_compute_av_user_replace(u32 ssid, u32 tsid, u16 tclass, struct av
     struct context *sctx = NULL, *tctx = NULL;
     bool s_dyn = false, t_dyn = false, hidden = false;
 
-    if (likely(current_uid().val >= 10000)) {
-        qi_call_orig_compute_av_user(ssid, tsid, tclass, avd);
-        return;
-    }
+    if (likely(current_uid().val >= 10000))
+        return false;
 
     rcu_read_lock();
     shadow_pol = rcu_dereference(g_qi_shadow_pol);
     live_pol = rcu_dereference(selinux_state.policy);
-    if (unlikely(!shadow_pol || !live_pol || !selinux_initialized() || live_pol != READ_ONCE(g_qi_live_base))) {
+    if (unlikely(!shadow_pol || !live_pol || !qi_selinux_initialized() || live_pol != READ_ONCE(g_qi_live_base))) {
         rcu_read_unlock();
-        qi_call_orig_compute_av_user(ssid, tsid, tclass, avd);
-        return;
+        return false;
     }
 
     avd->allowed = 0;
@@ -460,16 +466,15 @@ out:
         avd->auditallow = 0;
         avd->auditdeny = 0;
     }
+    return true;
 }
 
-/* ---------- Hook 2: security_compute_xperms_decision ---------- */
-
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
-static void qi_compute_xperms_replace(u32 ssid, u32 tsid, u16 orig_tclass, u8 driver, u8 base_perm,
-                                      struct extended_perms_decision *xpermd)
+static bool qi_compute_xperms_shadow(u32 ssid, u32 tsid, u16 orig_tclass, u8 driver, u8 base_perm,
+                                     struct extended_perms_decision *xpermd)
 #else
-static void qi_compute_xperms_replace(u32 ssid, u32 tsid, u16 orig_tclass, u8 driver,
-                                      struct extended_perms_decision *xpermd)
+static bool qi_compute_xperms_shadow(u32 ssid, u32 tsid, u16 orig_tclass, u8 driver,
+                                     struct extended_perms_decision *xpermd)
 #endif
 {
     struct selinux_policy *live_pol, *shadow_pol;
@@ -487,14 +492,9 @@ static void qi_compute_xperms_replace(u32 ssid, u32 tsid, u16 orig_tclass, u8 dr
     rcu_read_lock();
     shadow_pol = rcu_dereference(g_qi_shadow_pol);
     live_pol = rcu_dereference(selinux_state.policy);
-    if (unlikely(!shadow_pol || !live_pol || !selinux_initialized() || live_pol != READ_ONCE(g_qi_live_base))) {
+    if (unlikely(!shadow_pol || !live_pol || !qi_selinux_initialized() || live_pol != READ_ONCE(g_qi_live_base))) {
         rcu_read_unlock();
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
-        qi_call_orig_xperms(ssid, tsid, orig_tclass, driver, base_perm, xpermd);
-#else
-        qi_call_orig_xperms(ssid, tsid, orig_tclass, driver, xpermd);
-#endif
-        return;
+        return false;
     }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
@@ -548,9 +548,252 @@ out:
     if (unlikely(hidden)) {
         memset(xpermd->auditallow->p, 0, sizeof(xpermd->auditallow->p));
         memset(xpermd->dontaudit->p, 0xff, sizeof(xpermd->dontaudit->p));
-        xpermd->used |= XPERMS_DONTAUDIT;
+    }
+    return true;
+}
+
+#ifdef CONFIG_KSU_SE_QI_INLINE
+/* ---------- Backend A (ARM64 >= 6.6): .text inline trampolines ---------- */
+
+static void qi_compute_av_replace(u32 ssid, u32 tsid, u16 orig_tclass, struct av_decision *avd,
+                                  struct extended_perms *xperms)
+{
+    if (!qi_compute_av_shadow(ssid, tsid, orig_tclass, avd, xperms))
+        qi_call_orig_compute_av(ssid, tsid, orig_tclass, avd, xperms);
+}
+
+static void qi_compute_av_user_replace(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
+{
+    if (!qi_compute_av_user_shadow(ssid, tsid, tclass, avd))
+        qi_call_orig_compute_av_user(ssid, tsid, tclass, avd);
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
+static void qi_compute_xperms_replace(u32 ssid, u32 tsid, u16 orig_tclass, u8 driver, u8 base_perm,
+                                      struct extended_perms_decision *xpermd)
+{
+    if (!qi_compute_xperms_shadow(ssid, tsid, orig_tclass, driver, base_perm, xpermd))
+        qi_call_orig_xperms(ssid, tsid, orig_tclass, driver, base_perm, xpermd);
+}
+#else
+static void qi_compute_xperms_replace(u32 ssid, u32 tsid, u16 orig_tclass, u8 driver,
+                                      struct extended_perms_decision *xpermd)
+{
+    if (!qi_compute_xperms_shadow(ssid, tsid, orig_tclass, driver, xpermd))
+        qi_call_orig_xperms(ssid, tsid, orig_tclass, driver, xpermd);
+}
+#endif
+
+static int qi_install_decision_hooks(void)
+{
+    int rc;
+
+    rc = qi_inline_hook_install(&g_hook_compute_av, g_qi_syms.security_compute_av, (void *)qi_compute_av_replace,
+                                qi_compute_av_tramp, "security_compute_av");
+    if (rc)
+        return rc;
+
+    rc = qi_inline_hook_install(&g_hook_compute_av_user, g_qi_syms.security_compute_av_user,
+                                (void *)qi_compute_av_user_replace, qi_compute_av_user_tramp,
+                                "security_compute_av_user");
+    if (rc) {
+        qi_inline_hook_remove(&g_hook_compute_av, "security_compute_av");
+        return rc;
+    }
+
+    rc = qi_inline_hook_install(&g_hook_compute_xperms, g_qi_syms.security_compute_xperms_decision,
+                                (void *)qi_compute_xperms_replace, qi_compute_xperms_tramp,
+                                "security_compute_xperms_decision");
+    if (rc) {
+        qi_inline_hook_remove(&g_hook_compute_av_user, "security_compute_av_user");
+        qi_inline_hook_remove(&g_hook_compute_av, "security_compute_av");
+        return rc;
+    }
+    return 0;
+}
+
+static void qi_remove_decision_hooks(void)
+{
+    qi_inline_hook_remove(&g_hook_compute_xperms, "security_compute_xperms_decision");
+    qi_inline_hook_remove(&g_hook_compute_av_user, "security_compute_av_user");
+    qi_inline_hook_remove(&g_hook_compute_av, "security_compute_av");
+}
+
+#elif defined(CONFIG_KSU_SE_QI_KPROBE)
+/* ---------- Backend B (ARM64 <= 6.1): standard kprobes (zero .text patching) ---------- */
+
+static struct kprobe g_kp_compute_av;
+static struct kprobe g_kp_compute_av_user;
+static struct kprobe g_kp_compute_xperms;
+static bool g_kp_compute_av_ok;
+static bool g_kp_compute_av_user_ok;
+static bool g_kp_compute_xperms_ok;
+
+/*
+ * On arm64, arch/arm64/kernel/probes/kprobes.c calls reset_current_kprobe()
+ * and skips single-stepping whenever pre_handler returns non-zero.
+ * At function entry (offset 0), x30 (LR) holds the raw unsigned return address
+ * and SP is untouched, so clearing BTYPE and jumping to x30 returns cleanly to
+ * the caller with zero .text trampoline patching.
+ */
+static inline void qi_kprobe_return_to_caller(struct pt_regs *regs)
+{
+#ifdef PSR_BTYPE_MASK
+    regs->pstate &= ~PSR_BTYPE_MASK;
+#endif
+    instruction_pointer_set(regs, regs->regs[30]);
+}
+
+static int qi_kp_compute_av(struct kprobe *p, struct pt_regs *regs)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
+    u32 ssid = (u32)regs->regs[0];
+    u32 tsid = (u32)regs->regs[1];
+    u16 orig_tclass = (u16)regs->regs[2];
+    struct av_decision *avd = (struct av_decision *)regs->regs[3];
+    struct extended_perms *xperms = (struct extended_perms *)regs->regs[4];
+#else
+    struct selinux_state *state = (struct selinux_state *)regs->regs[0];
+    u32 ssid = (u32)regs->regs[1];
+    u32 tsid = (u32)regs->regs[2];
+    u16 orig_tclass = (u16)regs->regs[3];
+    struct av_decision *avd = (struct av_decision *)regs->regs[4];
+    struct extended_perms *xperms = (struct extended_perms *)regs->regs[5];
+
+    if (unlikely(state != &selinux_state))
+        return 0;
+#endif
+    if (!qi_compute_av_shadow(ssid, tsid, orig_tclass, avd, xperms))
+        return 0;
+    qi_kprobe_return_to_caller(regs);
+    return 1;
+}
+
+static int qi_kp_compute_av_user(struct kprobe *p, struct pt_regs *regs)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
+    u32 ssid = (u32)regs->regs[0];
+    u32 tsid = (u32)regs->regs[1];
+    u16 tclass = (u16)regs->regs[2];
+    struct av_decision *avd = (struct av_decision *)regs->regs[3];
+#else
+    struct selinux_state *state = (struct selinux_state *)regs->regs[0];
+    u32 ssid = (u32)regs->regs[1];
+    u32 tsid = (u32)regs->regs[2];
+    u16 tclass = (u16)regs->regs[3];
+    struct av_decision *avd = (struct av_decision *)regs->regs[4];
+
+    if (unlikely(state != &selinux_state))
+        return 0;
+#endif
+    if (!qi_compute_av_user_shadow(ssid, tsid, tclass, avd))
+        return 0;
+    qi_kprobe_return_to_caller(regs);
+    return 1;
+}
+
+static int qi_kp_compute_xperms(struct kprobe *p, struct pt_regs *regs)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
+    u32 ssid = (u32)regs->regs[0];
+    u32 tsid = (u32)regs->regs[1];
+    u16 orig_tclass = (u16)regs->regs[2];
+    u8 driver = (u8)regs->regs[3];
+    u8 base_perm = (u8)regs->regs[4];
+    struct extended_perms_decision *xpermd = (struct extended_perms_decision *)regs->regs[5];
+
+    if (!qi_compute_xperms_shadow(ssid, tsid, orig_tclass, driver, base_perm, xpermd))
+        return 0;
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
+    u32 ssid = (u32)regs->regs[0];
+    u32 tsid = (u32)regs->regs[1];
+    u16 orig_tclass = (u16)regs->regs[2];
+    u8 driver = (u8)regs->regs[3];
+    struct extended_perms_decision *xpermd = (struct extended_perms_decision *)regs->regs[4];
+
+    if (!qi_compute_xperms_shadow(ssid, tsid, orig_tclass, driver, xpermd))
+        return 0;
+#else
+    struct selinux_state *state = (struct selinux_state *)regs->regs[0];
+    u32 ssid = (u32)regs->regs[1];
+    u32 tsid = (u32)regs->regs[2];
+    u16 orig_tclass = (u16)regs->regs[3];
+    u8 driver = (u8)regs->regs[4];
+    struct extended_perms_decision *xpermd = (struct extended_perms_decision *)regs->regs[5];
+
+    if (unlikely(state != &selinux_state))
+        return 0;
+    if (!qi_compute_xperms_shadow(ssid, tsid, orig_tclass, driver, xpermd))
+        return 0;
+#endif
+    qi_kprobe_return_to_caller(regs);
+    return 1;
+}
+
+static int qi_install_one_kprobe(struct kprobe *kp, bool *ok, unsigned long addr, kprobe_pre_handler_t handler,
+                                 const char *tag)
+{
+    int rc;
+
+    if (*ok)
+        return 0;
+    memset(kp, 0, sizeof(*kp));
+    kp->addr = (kprobe_opcode_t *)addr;
+    kp->pre_handler = handler;
+    rc = register_kprobe(kp);
+    if (rc) {
+        pr_err("se_qi: register_kprobe(%s @ %px) failed rc=%d\n", tag, (void *)addr, rc);
+        return rc;
+    }
+    *ok = true;
+    pr_debug("se_qi: kprobe armed on %s @ %px\n", tag, (void *)addr);
+    return 0;
+}
+
+static void qi_remove_one_kprobe(struct kprobe *kp, bool *ok)
+{
+    if (*ok) {
+        unregister_kprobe(kp);
+        *ok = false;
     }
 }
+
+static int qi_install_decision_hooks(void)
+{
+    int rc;
+
+    rc = qi_install_one_kprobe(&g_kp_compute_av, &g_kp_compute_av_ok, g_qi_syms.security_compute_av, qi_kp_compute_av,
+                               "security_compute_av");
+    if (rc)
+        return rc;
+
+    rc = qi_install_one_kprobe(&g_kp_compute_av_user, &g_kp_compute_av_user_ok, g_qi_syms.security_compute_av_user,
+                               qi_kp_compute_av_user, "security_compute_av_user");
+    if (rc) {
+        qi_remove_one_kprobe(&g_kp_compute_av, &g_kp_compute_av_ok);
+        return rc;
+    }
+
+    rc =
+        qi_install_one_kprobe(&g_kp_compute_xperms, &g_kp_compute_xperms_ok, g_qi_syms.security_compute_xperms_decision,
+                              qi_kp_compute_xperms, "security_compute_xperms_decision");
+    if (rc) {
+        qi_remove_one_kprobe(&g_kp_compute_av_user, &g_kp_compute_av_user_ok);
+        qi_remove_one_kprobe(&g_kp_compute_av, &g_kp_compute_av_ok);
+        return rc;
+    }
+    return 0;
+}
+
+static void qi_remove_decision_hooks(void)
+{
+    qi_remove_one_kprobe(&g_kp_compute_xperms, &g_kp_compute_xperms_ok);
+    qi_remove_one_kprobe(&g_kp_compute_av_user, &g_kp_compute_av_user_ok);
+    qi_remove_one_kprobe(&g_kp_compute_av, &g_kp_compute_av_ok);
+}
+#else
+#error "se_qi requires CONFIG_KSU_SE_QI_INLINE or CONFIG_KSU_SE_QI_KPROBE"
+#endif
 
 /* ---------- Hook 3: selinux_inode_setsecurity (vtype via LSM hook) ---------- */
 
@@ -834,27 +1077,9 @@ int qi_decision_install_runtime(void)
 {
     int rc;
 
-    rc = qi_inline_hook_install(&g_hook_compute_av, g_qi_syms.security_compute_av, (void *)qi_compute_av_replace,
-                                qi_compute_av_tramp, "security_compute_av");
+    rc = qi_install_decision_hooks();
     if (rc)
         return rc;
-
-    rc = qi_inline_hook_install(&g_hook_compute_av_user, g_qi_syms.security_compute_av_user,
-                                (void *)qi_compute_av_user_replace, qi_compute_av_user_tramp,
-                                "security_compute_av_user");
-    if (rc) {
-        qi_inline_hook_remove(&g_hook_compute_av, "security_compute_av");
-        return rc;
-    }
-
-    rc = qi_inline_hook_install(&g_hook_compute_xperms, g_qi_syms.security_compute_xperms_decision,
-                                (void *)qi_compute_xperms_replace, qi_compute_xperms_tramp,
-                                "security_compute_xperms_decision");
-    if (rc) {
-        qi_inline_hook_remove(&g_hook_compute_av_user, "security_compute_av_user");
-        qi_inline_hook_remove(&g_hook_compute_av, "security_compute_av");
-        return rc;
-    }
 
     if (g_qi_syms.sel_policy_ops && g_qi_syms.sel_open_policy && !g_fops_policy_open_patched) {
         g_orig_open_policy = (int (*)(struct inode *, struct file *))g_qi_syms.sel_open_policy;
@@ -897,7 +1122,5 @@ void qi_decision_remove_runtime(void)
                                 (void *)g_orig_open_policy, "sel_policy_ops.open restore");
         g_fops_policy_open_patched = false;
     }
-    qi_inline_hook_remove(&g_hook_compute_xperms, "security_compute_xperms_decision");
-    qi_inline_hook_remove(&g_hook_compute_av_user, "security_compute_av_user");
-    qi_inline_hook_remove(&g_hook_compute_av, "security_compute_av");
+    qi_remove_decision_hooks();
 }

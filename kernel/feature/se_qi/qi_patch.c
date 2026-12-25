@@ -11,6 +11,8 @@
 #include "hook/patch_memory.h"
 #include "qi_internal.h"
 
+#ifdef CONFIG_KSU_SE_QI_INLINE
+
 #define QI_INSN_PACIASP 0xd503233fu
 #define QI_INSN_PACIBSP 0xd503237fu
 #define QI_INSN_BTI_C 0xd503245fu
@@ -164,6 +166,8 @@ void qi_inline_hook_remove(struct qi_inline_hook *h, const char *tag)
         pr_debug("se_qi: inline hook restored on %s\n", tag);
     h->active = false;
 }
+
+#endif /* CONFIG_KSU_SE_QI_INLINE */
 
 int qi_patch_ptr_slot(void *slot, void *expected, void *replacement, const char *tag)
 {
