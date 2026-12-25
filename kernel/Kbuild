@@ -56,7 +56,20 @@ kernelsu-objs += supercall/supercall.o
 
 kernelsu-objs += feature/adb_root.o
 
+KSU_USE_SE_QI := 0
+ifeq ($(CONFIG_ARM64),y)
+ifeq ($(shell [ $(VERSION) -gt 6 ] || { [ $(VERSION) -eq 6 ] && [ $(PATCHLEVEL) -ge 6 ]; } && echo 1 || echo 0),1)
+KSU_USE_SE_QI := 1
+endif
+endif
+ifeq ($(KSU_USE_SE_QI),1)
+kernelsu-objs += feature/se_qi/qi_patch.o
+kernelsu-objs += feature/se_qi/qi_decision.o
+kernelsu-objs += feature/se_qi/qi_core.o
+ccflags-y += -DCONFIG_KSU_SE_QI=1
+else
 kernelsu-objs += feature/selinux_hide.o
+endif
 kernelsu-objs += feature/shell_su_adb_only.o
 
 ifdef KBUILD_EXTMOD

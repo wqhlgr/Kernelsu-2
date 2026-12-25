@@ -20,6 +20,7 @@ on:
       - 'kernel/.clang-format'
 
 permissions:
+  contents: read
   checks: write
 
 jobs:
