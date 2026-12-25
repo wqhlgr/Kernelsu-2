@@ -94,3 +94,27 @@
 - `anon_maps_hide` (ID 66) — 匿名可执行段 VMA 隐藏
 - `zygote_acct_clean` (ID 67 / 69) — Zygote IO 计数与 Scudo DIR 残骸擦除
 - `oem_worker` 私有域名不可见以及防硬格机加固规则
+
+---
+
+## 致谢
+
+### 本项目增强参考
+- [tiann/KernelSU](https://github.com/tiann/KernelSU)：上游核心项目、内核模块、管理器与构建系统基础。
+- [Lun-OS/SELinux_hide_Ind](https://github.com/Lun-OS/SELinux_hide_Ind)（及看雪社区技术文章 [thread-293924](https://bbs.kanxue.com/thread-293924.htm)）：零改 `live` 策略、`vtype` 与原生透传影子策略核心设计思路与参考实现。
+- [BakaSU-AVC-compat-adapt](https://rainmeow.de/slowsnowwww/BakaSU-AVC-compat-adapt)：KernelSU 侧 AVC 与 SELinux 影子策略适配参考。
+
+### 上游 KernelSU 原有致谢
+- [kernel-assisted-superuser](https://git.zx2c4.com/kernel-assisted-superuser/about/)：KernelSU 的灵感来源。
+- [Magisk](https://github.com/topjohnwu/Magisk)：强大的 Android Root 工具箱。
+- [genuine](https://github.com/brevent/genuine/)：APK v2 签名验证。
+- [Diamorphine](https://github.com/m0nad/Diamorphine)：内核技术参考。
+
+---
+
+## 开源协议
+
+本项目基于 [tiann/KernelSU](https://github.com/tiann/KernelSU) 衍生开发，沿用上游双协议体系：
+
+- 目录 `kernel/` 与 `uapi/` 下所有文件遵循 [GPL-2.0-only](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)（详见 [kernel/LICENSE](kernel/LICENSE)）。
+- 除 `kernel/` 与 `uapi/` 外的其余全部代码（含 `userspace/`、`manager/` 等）遵循 [GPL-3.0-or-later](https://www.gnu.org/licenses/gpl-3.0.html)（详见 [LICENSE](LICENSE)）。
