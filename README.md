@@ -101,8 +101,7 @@
 
 ### 本项目增强参考
 - [tiann/KernelSU](https://github.com/tiann/KernelSU)：上游核心项目、内核模块、管理器与构建系统基础。
-- [Lun-OS/SELinux_hide_Ind](https://github.com/Lun-OS/SELinux_hide_Ind)（及看雪社区技术文章 [thread-293924](https://bbs.kanxue.com/thread-293924.htm)）：零改 `live` 策略、`vtype` 与原生透传影子策略核心设计思路与参考实现。
-- [BakaSU-AVC-compat-adapt](https://rainmeow.de/slowsnowwww/BakaSU-AVC-compat-adapt)：KernelSU 侧 AVC 与 SELinux 影子策略适配参考。
+- [Lun-OS/SELinux_hide_Ind](https://github.com/Lun-OS/SELinux_hide_Ind)
 
 ### 上游 KernelSU 原有致谢
 - [kernel-assisted-superuser](https://git.zx2c4.com/kernel-assisted-superuser/about/)：KernelSU 的灵感来源。
